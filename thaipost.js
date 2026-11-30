@@ -41,6 +41,18 @@ console.log(`[THAIPOST] ใช้ token ${accounts.length} ตัว`);
 
 class QuotaError extends Error {}
 
+/**
+ * ตัวรับรายงานว่ายิงไปกี่เลขพัสดุ — index.js เป็นคนเสียบให้ตอนบูต
+ *
+ * ไฟล์นี้คุยกับไปรษณีย์อย่างเดียว ไม่ควรรู้จักฐานข้อมูล
+ * แต่จุดที่รู้จำนวนเลขจริง ๆ อยู่ตรงนี้จุดเดียว (ฝั่งเรียกมีหลายทาง
+ * ทั้ง cron ทั้งลูกค้ากดเช็ค ทั้งตอนสร้างการ์ด) ให้แต่ละที่นับเองเดี๋ยวตกหล่น
+ */
+let onUsage = null;
+function setUsageReporter(fn) {
+  onUsage = fn;
+}
+
 async function getBearer(account, timeout) {
   if (account.bearer && Date.now() < account.bearerExpiry) {
     return account.bearer;
@@ -106,6 +118,22 @@ async function requestItems(account, barcodes, timeout) {
   // ยังไม่รู้สาเหตุฝั่งไปรษณีย์ ที่น่าสงสัยที่สุดคือโควต้าวันละ 1,000 เลขที่เกือบเต็มทุกวัน
   // เก็บ message กับ track_count ไว้ใน log รอบหน้าที่เกิดจะได้อ่านได้เลยว่าเพราะอะไร
   // ไม่โยน error เพราะยังไม่รู้ว่าเลขที่ไปรษณีย์ไม่รู้จักจริง ๆ ตอบหน้าตาแบบไหน
+  // รายงานว่าวันนี้ใช้โควต้าไปรษณีย์ไปเท่าไหร่แล้ว
+  //
+  // นับที่ "เลขพัสดุ" ไม่ใช่ "คำขอ" เพราะไปรษณีย์คิดโควต้าแบบนั้น
+  // รวม 20 เลขไว้ในคำขอเดียวก็ยังนับ 20 อยู่ดี
+  //
+  // นับเฉพาะคำขอที่ผ่าน — คำขอที่โดนปฏิเสธโยน error ไปก่อนถึงบรรทัดนี้แล้ว
+  // ล้มเหลวตรงนี้ห้ามทำให้การเช็คพัสดุพัง มันเป็นแค่ตัวเลขให้ร้านดู
+  if (onUsage) {
+    try {
+      const count = response.data?.response?.track_count;
+      onUsage(barcodes.length, count?.count_number ?? null, count?.count_limit ?? null);
+    } catch (err) {
+      console.error('[THAIPOST] รายงานโควต้าไม่สำเร็จ:', err.message);
+    }
+  }
+
   if (barcodes.length > 0 && !barcodes.some((b) => b in items)) {
     console.error(
       `[THAIPOST] ${account.label} ตอบมาโดยไม่มีเลขที่ถามเลย (ถามไป ${barcodes.length} เลข) ` +
@@ -183,4 +211,13 @@ async function trackParcels(barcodes, { timeout = REQUEST_TIMEOUT_MS } = {}) {
   throw skipped || new QuotaError('Thai Post ปฏิเสธคำขอ: ทุก token หมดโควต้าหรือใช้ไม่ได้ รอลองใหม่');
 }
 
-module.exports = { trackParcel, trackParcels };
+// โควต้าคิดต่อบัญชี — มีกี่ token ก็คูณไปเท่านั้น (ใช้เรียงกัน ตัวแรกหมดค่อยขยับ)
+const PER_TOKEN_DAILY_BARCODES = 1000;
+
+module.exports = {
+  trackParcel,
+  trackParcels,
+  setUsageReporter,
+  tokenCount: accounts.length,
+  PER_TOKEN_DAILY_BARCODES,
+};

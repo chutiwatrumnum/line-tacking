@@ -3,7 +3,13 @@ const express = require('express');
 const line = require('@line/bot-sdk');
 const cron = require('node-cron');
 const axios = require('axios');
-const { trackParcel, trackParcels } = require('./thaipost');
+const {
+  trackParcel,
+  trackParcels,
+  setUsageReporter,
+  tokenCount: THAIPOST_TOKENS,
+  PER_TOKEN_DAILY_BARCODES,
+} = require('./thaipost');
 const store = require('./store');
 const { getPendingOrders, buildOrdersReply, orderLink } = require('./slips');
 const { flushNotifications } = require('./notifications');
@@ -51,6 +57,16 @@ async function isPushQuotaFull() {
 }
 
 const app = express();
+
+// ทุกครั้งที่ยิงถามไปรษณีย์ บันทึกไว้ว่าวันนี้ใช้โควต้าไปเท่าไหร่แล้ว
+//
+// เสียบจากตรงนี้ ไม่ใช่ให้ thaipost.js เรียกฐานข้อมูลเอง — ไฟล์นั้นคุยกับไปรษณีย์อย่างเดียว
+// ส่วนจุดที่รู้จำนวนเลขจริงมีอยู่ที่นั่นที่เดียว ให้ฝั่งเรียกนับเองเดี๋ยวตกหล่น
+setUsageReporter((barcodes, reported, reportedLimit) => {
+  store
+    .recordThaipostUsage(barcodes, reported, reportedLimit)
+    .catch((err) => console.error('[THAIPOST] บันทึกโควต้าไม่สำเร็จ:', err.message));
+});
 
 app.post('/webhook', line.middleware(config), async (req, res) => {
   try {
@@ -1122,9 +1138,32 @@ app.get('/quota', async (req, res) => {
       client.getMessageQuotaConsumption(),
     ]);
 
+    // ฝั่งไปรษณีย์อ่านจากฐานข้อมูล ไม่ได้ยิงถาม — การถามเองก็กินโควต้าที่กำลังจะนับ
+    //
+    // ปล่อยให้ล้มแยกกันได้ ไปรษณีย์อ่านไม่ขึ้นไม่ควรทำให้ตัวเลข LINE หายไปด้วย
+    // หน้าร้านแสดงมิเตอร์สองอัน ขาดอันไหนก็ยังมีอีกอันให้ดู
+    let thaipost = null;
+    try {
+      const rows = await store.getThaipostUsage(14);
+      const today = store.thaiDay();
+      const sum = (r) => (r?.reported ?? r?.barcodes ?? 0);
+      thaipost = {
+        // 1,000 เลข/วัน/บัญชี — ตายตัวตามที่ไปรษณีย์กำหนด เว้นแต่คำตอบจะบอกมาเอง
+        limit: PER_TOKEN_DAILY_BARCODES * Math.max(THAIPOST_TOKENS, 1),
+        used: sum(rows.find((r) => r.day === today)),
+        tokens: THAIPOST_TOKENS,
+        history: rows.map((r) => ({ day: r.day, barcodes: r.barcodes, requests: r.requests })),
+      };
+    } catch (err) {
+      console.error('[QUOTA] ไปรษณีย์:', err.message);
+    }
+
     quotaCache = {
+      // ชื่อเดิมสองช่องนี้คือ LINE — หน้าตั้งค่าที่ขึ้นอยู่แล้วอ่านตรงนี้
+      // เปลี่ยนรูปร่างเมื่อไหร่ มิเตอร์ที่ร้านใช้อยู่ดับทันทีจนกว่าจะ deploy หน้าเว็บตาม
       limit: quota.type === 'limited' ? quota.value : null, // null = ไม่จำกัด (แพ็กเกจเสียเงิน)
       used: used.totalUsage,
+      thaipost,
     };
     quotaCachedAt = Date.now();
     res.json(quotaCache);

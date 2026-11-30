@@ -235,4 +235,48 @@ async function forgetContact(trackingUserId) {
   if (error) console.error('[STORE] ลบบัญชี LINE ที่เลิกติดตามไม่สำเร็จ:', error.message);
 }
 
-module.exports = { subscribe, unsubscribe, getAll, updateStatus, getPushTiers, markDelivered, getLastDelivered, rememberContact, forgetContact };
+/** วันของไทยในรูปแบบ YYYY-MM-DD — Render รันด้วยเวลา UTC แต่โควต้าไปรษณีย์รีเซ็ตตามวันไทย */
+function thaiDay(at = new Date()) {
+  return new Date(at.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * บันทึกว่ายิงไปกี่เลขพัสดุแล้ววันนี้
+ *
+ * เพดานคือ 1,000 เลข/วัน/บัญชี และเคยเต็มมาแล้วจริงเมื่อ ก.ย. 69
+ * วันนั้นลูกค้ากดเช็คพัสดุเองก็ไม่ได้ทั้งวัน และไม่มีใครรู้จนมันเต็มไปแล้ว
+ *
+ * ประมาณจาก (จำนวนพัสดุ × รอบ cron) ได้คร่าว ๆ แต่ไม่นับตอนลูกค้ากดเช็คเอง
+ * ซึ่งพุ่งเฉพาะวันที่ส่งของเยอะ — วันเดียวกับที่โควต้าเต็มพอดี เลยต้องนับของจริง
+ *
+ * ล้มเหลวแค่ log ไว้ ตัวเลขให้ร้านดูห้ามทำให้การเช็คพัสดุพัง
+ */
+async function recordThaipostUsage(barcodes, reported, reportedLimit) {
+  const { error } = await supabase.rpc('bump_thaipost_usage', {
+    p_day: thaiDay(),
+    p_barcodes: barcodes,
+    p_reported: reported,
+    p_reported_limit: reportedLimit,
+  });
+
+  if (error) console.error('[STORE] บันทึกโควต้าไปรษณีย์ไม่สำเร็จ:', error.message);
+}
+
+/** โควต้าไปรษณีย์ที่ใช้ไปแล้ว ย้อนหลัง n วัน (วันนี้อยู่หัวรายการ) */
+async function getThaipostUsage(days = 14) {
+  const since = thaiDay(new Date(Date.now() - (days - 1) * 86400000));
+
+  const { data, error } = await supabase
+    .from('thaipost_usage')
+    .select('day, barcodes, requests, reported, reported_limit')
+    .gte('day', since)
+    .order('day', { ascending: false });
+
+  if (error) {
+    console.error('[STORE] อ่านโควต้าไปรษณีย์ไม่สำเร็จ:', error.message);
+    return [];
+  }
+  return data || [];
+}
+
+module.exports = { subscribe, unsubscribe, getAll, updateStatus, getPushTiers, markDelivered, getLastDelivered, rememberContact, forgetContact, recordThaipostUsage, getThaipostUsage, thaiDay };
