@@ -202,8 +202,15 @@ async function handleEvent(event) {
   // LINE ทำ URL ในข้อความให้กดได้อยู่แล้ว ไม่ต้องทำเป็นปุ่ม
   if (userText === 'ช่องทางติดตาม' || userText === 'ช่องทาง' || userText === 'ติดตามร้าน' || userText === 'เพจร้าน') {
     const text = await render('cmd_channels', {}, '');
-    // ยังไม่ได้ตั้งค่า = เงียบไว้ ดีกว่าส่งข้อความเปล่าให้ลูกค้างง
-    if (!text) return;
+
+    // ไม่มีลิงก์สักอัน = ไม่มีอะไรให้ลูกค้ากดต่อ เงียบไว้ดีกว่า
+    //
+    // ของเดิมเช็คแค่ว่าข้อความว่างไหม ข้อความตั้งต้นที่เขียนว่า
+    // "(ยังไม่ได้ใส่ลิงก์ — แก้ข้อความนี้ได้ที่หน้าตั้งค่า)" จึงไม่ว่าง
+    // แล้วหลุดไปถึงลูกค้าจริง ๆ — คู่มือสำหรับร้านไปโผล่ในแชทลูกค้า
+    //
+    // เช็คว่ามี URL ไหมแทน เพราะนั่นคือสิ่งเดียวที่ข้อความนี้มีไว้เพื่อส่งมอบ
+    if (!text || !/https?:\/\//i.test(text)) return;
     return client.replyMessage({
       replyToken: event.replyToken,
       messages: [{ type: 'text', text }],
@@ -336,9 +343,29 @@ const NOTIFY_TIERS_DEFAULT = [1, 3, 4, 5];
 // ปกติ cron เห็นสถานะใหม่ภายในครึ่งชั่วโมง 12 ชั่วโมงจึงเผื่อไปรษณีย์ขึ้นข้อมูลช้าไว้เหลือ ๆ
 const STALE_PUSH_HOURS = 12;
 
+// โควต้า LINE เต็มแล้วต้องช้าลง ไม่ใช่หยุด
+//
+// รอบเช็คทำสามอย่าง: ซิงก์สถานะ · ปิดบิลเมื่อของถึง · push แจ้งลูกค้า
+// มีแค่อย่างที่สามที่กินโควต้า LINE แต่ของเดิม return ทิ้งทั้งรอบ
+// พ.ย. 69 บิลจึงไม่ปิดเองติดกัน 6 วัน ร้านต้องไล่กด "ถึงแล้ว" เองทีละใบ
+//
+// แต่จะปล่อยให้วิ่งเต็มความถี่ก็ไม่ได้ เพราะรอบเช็คกินโควต้า "ไปรษณีย์"
+// ซึ่งช่วงที่ LINE ตันคือช่วงที่ลูกค้าต้องกด "พัสดุของฉัน" เช็คเอง
+// กินหมดเมื่อไหร่ลูกค้าก็เช็คไม่ได้ด้วย เท่ากับตันสองทางพร้อมกัน
+//
+// ลดเหลือ 2 ชั่วโมงครั้ง (12 รอบ/วัน แทน 48) — บิลยังปิดเอง สถานะยังตรง
+// และเหลือโควต้าไปรษณีย์ให้ลูกค้ากดเช็คเองได้ทั้งวัน
+const SLOW_ROUND_EVERY_HOURS = 2;
+
 cron.schedule('*/30 * * * *', async () => {
-  if (await isPushQuotaFull()) {
-    console.log('[CRON] โควต้าข้อความ LINE เต็ม ไม่เช็คพัสดุรอบนี้ — รอลูกค้ากด "พัสดุของฉัน" เอง');
+  const quotaFull = await isPushQuotaFull();
+
+  // cron ยิงทุก 30 นาที — เอาเฉพาะรอบ :00 ของชั่วโมงคู่
+  const now = new Date();
+  const slowRound = now.getMinutes() < 30 && now.getHours() % SLOW_ROUND_EVERY_HOURS === 0;
+
+  if (quotaFull && !slowRound) {
+    console.log('[CRON] โควต้า LINE เต็ม — รอบนี้ข้าม เช็คทุก 2 ชั่วโมงแทนเพื่อสงวนโควต้าไปรษณีย์');
     return;
   }
 
@@ -409,6 +436,15 @@ cron.schedule('*/30 * * * *', async () => {
         await store.markDelivered(orderId, parseStatusDate(latest.status_date), trackingNumber);
         console.log(`[CRON] ${trackingNumber} delivered, unsubscribed.`);
       }
+    }
+
+    // โควต้าเต็มก็ไม่ต้องยิง — LINE ตอบ 429 ทุกข้อความอยู่แล้ว
+    // ส่วนที่สำคัญกว่า (ซิงก์สถานะ · ปิดบิล) ทำไปเรียบร้อยแล้วข้างบน
+    if (quotaFull) {
+      if (pending.size > 0) {
+        console.log(`[CRON] โควต้า LINE เต็ม — ข้าม push ${pending.size} คน (ซิงก์สถานะและปิดบิลแล้ว)`);
+      }
+      return;
     }
 
     for (const [userId, updates] of pending) {
