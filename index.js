@@ -1181,12 +1181,19 @@ app.get('/quota', async (req, res) => {
     let thaipost = null;
     try {
       const rows = await store.getThaipostUsage(14);
-      const today = store.thaiDay();
-      const sum = (r) => (r?.reported ?? r?.barcodes ?? 0);
+      const todayRow = rows.find((r) => r.day === store.thaiDay());
       thaipost = {
         // 1,000 เลข/วัน/บัญชี — ตายตัวตามที่ไปรษณีย์กำหนด เว้นแต่คำตอบจะบอกมาเอง
         limit: PER_TOKEN_DAILY_BARCODES * Math.max(THAIPOST_TOKENS, 1),
-        used: sum(rows.find((r) => r.day === today)),
+        // นับจากเลขที่เรายิงไปเอง ไม่ใช่ reported ที่ไปรษณีย์ตอบมา
+        //
+        // reported คือตัวนับของบัญชีที่ตอบคำขอล่าสุด "บัญชีเดียว" พอมีสองบัญชีสลับกันยิง
+        // ตัวเลขจึงต่ำกว่าของจริงเกือบครึ่ง (8 ธ.ค. ยิงจริง 155 เลข แต่ reported บอก 67)
+        // ขณะที่ limit ข้างบนเป็นเพดานรวมของทั้งสองบัญชี มิเตอร์จึงอ่านว่าเหลือเยอะกว่าความจริง
+        // ซึ่งเป็นสิ่งเดียวที่มิเตอร์นี้ต้องไม่ทำ
+        used: todayRow?.barcodes ?? 0,
+        // ตัวนับฝั่งไปรษณีย์ไว้เทียบว่าของเราเพี้ยนไปไหม — เป็นของบัญชีเดียว อ่านเดี่ยว ๆ ไม่ได้
+        reportedLatestAccount: todayRow?.reported ?? null,
         tokens: THAIPOST_TOKENS,
         history: rows.map((r) => ({ day: r.day, barcodes: r.barcodes, requests: r.requests })),
       };
